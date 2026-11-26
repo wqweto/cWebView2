@@ -18,10 +18,11 @@ Attribute VB_Exposed = False
 ' one-shot completed-handlers (environment, controller, script, capture,
 ' devtools) and the long-lived event handlers. Each Invoke forwards to a
 ' Friend sink on the owning cWebView2, reached only through the pvOwner
-' weak-reference accessor (m_lOwnerWeakRef holds a raw ObjPtr, never a real
-' Set reference) so cWebView2 <-> long-lived callback instances never form
-' a reference cycle; every Invoke bails out early once m_lOwnerWeakRef has
-' been cleared by Terminate. One-shot instances carry a Currency token used
+' weak-reference accessor. Every instance holds a real Set reference to one
+' shared owner-fwd instance (see cWebView2.frOwnerFwd) whose m_lOwnerWeakRef
+' holds a raw ObjPtr, so no reference cycle forms and a single Terminate on
+' the owner-fwd from Shutdown makes every pending Invoke bail out early even
+' after cWebView2 itself is freed. One-shot instances carry a Currency token used
 ' for completion correlation; the same token discriminates the two
 ' GotFocus/LostFocus subscriptions which share a single native interface.
 ' Whichever role isn't in use for an instance is never invoked
@@ -89,6 +90,7 @@ Private Declare Function vbaObjSetAddref Lib "msvbvm60" Alias "__vbaObjSetAddref
 '=========================================================================
 
 Private m_lOwnerWeakRef             As Long
+Private m_oOwnerFwd                 As cWebView2Callback
 Private m_cToken                    As Currency
 Private m_sAdditionalBrowserArguments As String
 Private m_sLanguage                 As String
@@ -135,8 +137,20 @@ Public Property Let AreBrowserExtensionsEnabled(ByVal bValue As Boolean)
     m_bAreBrowserExtensionsEnabled = bValue
 End Property
 
+Friend Property Get frOwnerWeakRef() As Long
+    frOwnerWeakRef = m_lOwnerWeakRef
+End Property
+
 Private Property Get pvOwner() As cWebView2
-    Call vbaObjSetAddref(pvOwner, m_lOwnerWeakRef)
+    Call vbaObjSetAddref(pvOwner, pvOwnerPtr)
+End Property
+
+Private Property Get pvOwnerPtr() As Long
+    If m_oOwnerFwd Is Nothing Then
+        pvOwnerPtr = m_lOwnerWeakRef
+    Else
+        pvOwnerPtr = m_oOwnerFwd.frOwnerWeakRef
+    End If
 End Property
 
 '=========================================================================
@@ -144,37 +158,42 @@ End Property
 '=========================================================================
 
 Friend Sub Init(oOwner As cWebView2, Optional ByVal cToken As Currency)
-    m_lOwnerWeakRef = ObjPtr(oOwner)
+    Set m_oOwnerFwd = oOwner.frOwnerFwd
     m_cToken = cToken
+End Sub
+
+Friend Sub InitWeakRef(oOwner As cWebView2)
+    m_lOwnerWeakRef = ObjPtr(oOwner)
 End Sub
 
 Friend Sub Terminate()
     m_lOwnerWeakRef = 0
+    Set m_oOwnerFwd = Nothing
 End Sub
 
 Public Sub RaiseContextMenuEvent(ByVal ScreenX As Variant, ByVal ScreenY As Variant)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.RaiseContextMenuEvent ScreenX, ScreenY
 End Sub
 
 Public Sub RaiseMessageEvent(sMsg As Variant, sMsgContent As Variant)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.RaiseMessageEvent sMsg, sMsgContent
 End Sub
 
 Public Sub RaiseResultEvent(Res As Variant, ByVal Token As Variant, ByVal ErrMsg As Variant)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.RaiseResultEvent Res, Token, ErrMsg
 End Sub
 
 Public Sub SetFuncObj(FuncObj As Variant)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SetFuncObj FuncObj
@@ -286,7 +305,7 @@ End Property
 '=========================================================================
 
 Private Sub IVBWebView2CreateEnvironmentCompletedHandler_Invoke(ByVal hResult As Long, ByVal createdEnvironment As IVBCoreWebView2Environment)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnEnvironmentCreated hResult, createdEnvironment
@@ -297,7 +316,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2CreateControllerCompletedHandler_Invoke(ByVal hResult As Long, ByVal createdController As IVBCoreWebView2Controller)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnControllerCreated hResult, createdController
@@ -310,7 +329,7 @@ End Sub
 Private Sub IVBWebView2NavigationStartingEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2NavigationStartingEventArgs)
     Dim bCancel         As Boolean
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     bCancel = oArgs.Cancel
@@ -323,7 +342,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2NavigationCompletedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2NavigationCompletedEventArgs)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkNavigationCompleted oArgs.IsSuccess, oArgs.WebErrorStatus
@@ -334,7 +353,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2SourceChangedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal args As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkSourceChanged
@@ -345,7 +364,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2ProcessFailedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal args As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkProcessFailed
@@ -356,7 +375,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2ExecuteScriptCompletedHandler_Invoke(ByVal hResult As Long, ByVal resultObjectAsJson As Long)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnExecuteScriptCompleted hResult, pvToString(resultObjectAsJson, DontFree:=True), m_cToken
@@ -367,7 +386,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2CapturePreviewCompletedHandler_Invoke(ByVal hResult As Long)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnExecuteScriptCompleted hResult, vbNullString, m_cToken
@@ -378,7 +397,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2PrintToPdfCompletedHandler_Invoke(ByVal hResult As Long, ByVal lIsSuccessful As Long)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     '--- payload is drained untouched by the sync waiter so "true"/"false"
@@ -397,7 +416,7 @@ End Sub
 Private Sub IVBWebView2ProfileAddBrowserExtensionCompletedHandler_Invoke(ByVal hResult As Long, ByVal oResult As IVBCoreWebView2BrowserExtension)
     Dim sId             As String
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     If Not oResult Is Nothing Then
@@ -411,7 +430,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2ProfileGetBrowserExtensionsCompletedHandler_Invoke(ByVal hResult As Long, ByVal oResult As IVBCoreWebView2BrowserExtensionList)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnGetBrowserExtensions hResult, oResult, m_cToken
@@ -422,7 +441,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2TrySuspendCompletedHandler_Invoke(ByVal hResult As Long, ByVal lIsSuccessful As Long)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     If lIsSuccessful <> 0 Then
@@ -437,7 +456,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2ClearBrowsingDataCompletedHandler_Invoke(ByVal hResult As Long)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnExecuteScriptCompleted hResult, vbNullString, m_cToken
@@ -448,7 +467,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2DOMContentLoadedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkDOMContentLoaded
@@ -459,7 +478,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2StatusBarTextChangedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkStatusBarTextChanged
@@ -470,7 +489,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2ContainsFullScreenElementChangedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkContainsFullScreenElementChanged
@@ -481,7 +500,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2BasicAuthenticationRequestedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2BasicAuthenticationRequestedEventArgs)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkBasicAuthenticationRequested oArgs
@@ -492,7 +511,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2GetCookiesCompletedHandler_Invoke(ByVal hResult As Long, ByVal oResult As IVBCoreWebView2CookieList)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnGetCookies hResult, oResult, m_cToken
@@ -503,7 +522,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2PrintToPdfStreamCompletedHandler_Invoke(ByVal hResult As Long, ByVal oPdfStream As IVBStream)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnPrintToPdfStream hResult, oPdfStream, m_cToken
@@ -522,7 +541,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2CallDevToolsProtocolMethodCompletedHandler_Invoke(ByVal hResult As Long, ByVal returnObjectAsJson As Long)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.OnExecuteScriptCompleted hResult, pvToString(returnObjectAsJson, DontFree:=True), m_cToken
@@ -537,7 +556,7 @@ Private Sub IVBWebView2WebMessageReceivedEventHandler_Invoke(ByVal sender As VB6
     Dim bIsString       As Boolean
     Dim sMsg            As String
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     If oArgs.TryGetWebMessageAsString(lPtr) >= 0 Then
@@ -555,7 +574,7 @@ Private Sub IVBWebView2ScriptDialogOpeningEventHandler_Invoke(ByVal sender As VB
     Dim bAccept         As Boolean
     Dim sResultText     As String
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkScriptDialogOpening oArgs.Kind, bAccept, sResultText, pvToString(oArgs.URI), pvToString(oArgs.Message), pvToString(oArgs.DefaultText)
@@ -572,7 +591,7 @@ End Sub
 Private Sub IVBWebView2PermissionRequestedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2PermissionRequestedEventArgs)
     Dim eState          As Long
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     eState = oArgs.State
@@ -589,7 +608,7 @@ Private Sub IVBWebView2NewWindowRequestedEventHandler_Invoke(ByVal sender As VB6
     Dim cFeatures       As Collection
     Dim bHandled        As Boolean
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     Set oFeatures = oArgs.WindowFeatures
@@ -617,7 +636,7 @@ Private Sub IVBWebView2AcceleratorKeyPressedEventHandler_Invoke(ByVal sender As 
     Dim lParam          As Long
     Dim bHandled        As Boolean
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     lParam = oArgs.KeyEventLParam
@@ -640,7 +659,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2WebResourceRequestedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2WebResourceRequestedEventArgs)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkWebResourceRequested oArgs
@@ -651,7 +670,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2FocusChangedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal args As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkFocusChanged m_cToken = 1
@@ -662,7 +681,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2WebResourceResponseReceivedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2WebResourceResponseReceivedEventArgs)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkWebResourceResponseReceived oArgs
@@ -673,7 +692,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2FrameCreatedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2FrameCreatedEventArgs)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkFrameCreated pvToString(oArgs.Frame.Name)
@@ -684,7 +703,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2DownloadStartingEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2DownloadStartingEventArgs)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkDownloadStarting oArgs
@@ -695,7 +714,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2DocumentTitleChangedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal args As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkDocumentTitleChanged
@@ -706,7 +725,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2ContentLoadingEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2ContentLoadingEventArgs)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkContentLoading (oArgs.IsErrorPage <> 0)
@@ -717,7 +736,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2HistoryChangedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal args As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkHistoryChanged
@@ -728,7 +747,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2WindowCloseRequestedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal args As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkWindowCloseRequested
@@ -739,7 +758,7 @@ End Sub
 '=========================================================================
 
 Private Sub IVBWebView2ZoomFactorChangedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal args As VB6IUnknown)
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     pvOwner.SinkZoomFactorChanged
@@ -752,7 +771,7 @@ End Sub
 Private Sub IVBWebView2MoveFocusRequestedEventHandler_Invoke(ByVal sender As VB6IUnknown, ByVal oArgs As IVBCoreWebView2MoveFocusRequestedEventArgs)
     Dim bHandled        As Boolean
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     bHandled = oArgs.Handled
@@ -771,7 +790,7 @@ Private Sub IVBWebView2ContextMenuRequestedEventHandler_Invoke(ByVal sender As V
     Dim sSelectionText  As String
     Dim bHandled        As Boolean
 
-    If m_lOwnerWeakRef = 0 Then
+    If pvOwnerPtr = 0 Then
         Exit Sub
     End If
     Set oTarget = oArgs.ContextMenuTarget

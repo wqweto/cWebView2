@@ -255,6 +255,7 @@ Private m_oSettings6                As IVBCoreWebView2Settings6
 Private m_oEventSink                As cWebView2Callback
 Private m_oFocusGotSink             As cWebView2Callback
 Private m_oFocusLostSink            As cWebView2Callback
+Private m_oOwnerFwd                 As cWebView2Callback
 Private m_eLastFocusReason          As eWebView2FocusReason
 Private m_hWndHost                  As Long
 Private m_bInitComplete             As Boolean
@@ -724,6 +725,14 @@ Public Property Let PreferredTrackingPreventionLevel(ByVal eValue As eWebView2Tr
     If Not oProfile Is Nothing Then
         oProfile.PreferredTrackingPreventionLevel = eValue
     End If
+End Property
+
+Friend Property Get frOwnerFwd() As cWebView2Callback
+    If m_oOwnerFwd Is Nothing Then
+        Set m_oOwnerFwd = New cWebView2Callback
+        m_oOwnerFwd.InitWeakRef Me
+    End If
+    Set frOwnerFwd = m_oOwnerFwd
 End Property
 
 Private Property Get pvAddressOfTimerProc() As cWebView2
@@ -1699,6 +1708,10 @@ End Function
 Public Sub Shutdown()
     On Error Resume Next
     m_bShuttingDown = True
+    If Not m_oOwnerFwd Is Nothing Then
+        m_oOwnerFwd.Terminate
+        Set m_oOwnerFwd = Nothing
+    End If
     If Not m_pTimer Is Nothing Then
         Call TerminateFireOnceTimerThunk(m_pTimer, Me)
         Set m_pTimer = Nothing
@@ -1718,18 +1731,9 @@ Public Sub Shutdown()
         Set m_oController = Nothing
     End If
     Set m_oEnvironment = Nothing
-    If Not m_oEventSink Is Nothing Then
-        m_oEventSink.Terminate
-        Set m_oEventSink = Nothing
-    End If
-    If Not m_oFocusGotSink Is Nothing Then
-        m_oFocusGotSink.Terminate
-        Set m_oFocusGotSink = Nothing
-    End If
-    If Not m_oFocusLostSink Is Nothing Then
-        m_oFocusLostSink.Terminate
-        Set m_oFocusLostSink = Nothing
-    End If
+    Set m_oEventSink = Nothing
+    Set m_oFocusGotSink = Nothing
+    Set m_oFocusLostSink = Nothing
     Set m_oSettings = Nothing
     Set m_oSettings6 = Nothing
     If m_hPumpEvent <> 0 Then
@@ -2560,6 +2564,9 @@ Friend Sub OnEnvironmentCreated(ByVal hResult As Long, ByVal oEnv As IVBCoreWebV
     Dim oHandler        As cWebView2Callback
 
     On Error GoTo EH
+    If m_bShuttingDown Then
+        Exit Sub
+    End If
     If hResult <> 0 Then
         m_hInitError = hResult
         m_bInitComplete = True
@@ -2578,6 +2585,9 @@ End Sub
 
 Friend Sub OnControllerCreated(ByVal hResult As Long, ByVal oCtrl As IVBCoreWebView2Controller)
     On Error GoTo EH
+    If m_bShuttingDown Then
+        Exit Sub
+    End If
     If hResult <> 0 Then
         m_hInitError = hResult
         m_bInitComplete = True
